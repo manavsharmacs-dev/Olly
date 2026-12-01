@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let olly: Olly
     private let chat: ChatController
     private let settingsWindow: SettingsWindowController
+    private let poop: PoopManager
     private var clickMonitor: Any?
     private var hideItem: NSMenuItem!
     private var hidden = false
@@ -29,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         olly = Olly()
         chat = ChatController()
         settingsWindow = SettingsWindowController()
+        poop = PoopManager()
         super.init()
     }
 
@@ -54,6 +56,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.onRopeDrawn = { [weak self] a, b in self?.finishSetup(a, b) }
         olly.onSay = { [weak self] text in self?.showBubble(text) }
         chat.onReply = { [weak self] text in self?.olly.speak(text) }
+        olly.onThrow = { [weak self] start, target in self?.poop.launch(from: start, to: target) }
+        poop.onLand = { [weak self] hit in self?.olly.reactToPoop(hit: hit) }
         view.onSpotEdit = { [weak self] a, b in self?.editSpot(a, b) }
         view.onEditDone = { [weak self] in self?.endSpotEditing() }
         Settings.shared.onChange = { [weak self] in self?.settingsChanged() }
@@ -117,11 +121,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var steps = 0
         while tickRemainder >= 1.0 / 60.0 - 0.002 && steps < 3 {
             olly.step(dt: 1.0 / 60.0, cursor: cursor, world: world, now: now, allowCursorGrab: allowGrab)
+            poop.step(dt: 1.0 / 60.0, cursor: cursor, world: world)
             tickRemainder -= 1.0 / 60.0
             steps += 1
         }
         if steps > 0 {
             view.updateOlly(image: olly.spriteImage(), pos: olly.pos, now: now)
+            view.updatePoop(balls: poop.balls, splats: poop.splats)
         }
     }
 
@@ -284,6 +290,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         menu.addItem(item("Talk to Olly…", #selector(talk), "t"))
         menu.addItem(item("Settings…", #selector(openSettings), ","))
+        menu.addItem(item("Throw Poop! 💩", #selector(throwPoop), "p"))
         hideItem = item("Hide Olly", #selector(toggleHidden), "h")
         menu.addItem(hideItem)
         menu.addItem(.separator())
@@ -314,6 +321,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func talk() { chat.show(near: olly.spawned ? olly.pos : nil) }
 
     @objc private func openSettings() { settingsWindow.show() }
+
+    @objc private func throwPoop() { olly.throwNow() }
 
     @objc private func toggleHidden() {
         hidden.toggle()

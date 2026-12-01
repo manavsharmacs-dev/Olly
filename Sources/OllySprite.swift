@@ -188,14 +188,33 @@ enum OllySprite {
     }
 
     private static func makeImage(_ px: [UInt32]) -> CGImage? {
+        makeImage(px, width: size, height: size)
+    }
+
+    private static func makeImage(_ px: [UInt32], width: Int, height: Int) -> CGImage? {
         let data = px.withUnsafeBufferPointer { Data(buffer: $0) }
         guard let provider = CGDataProvider(data: data as CFData),
               let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue
                                 | CGBitmapInfo.byteOrder32Little.rawValue)
-        return CGImage(width: size, height: size, bitsPerComponent: 8, bitsPerPixel: 32,
-                       bytesPerRow: size * 4, space: space, bitmapInfo: info,
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                       bytesPerRow: width * 4, space: space, bitmapInfo: info,
                        provider: provider, decode: nil, shouldInterpolate: false,
                        intent: .defaultIntent)
+    }
+
+    /// Builds a small image from rows of characters; each character maps to a
+    /// color in `palette`, anything else is transparent.
+    static func pixelArt(_ rows: [String], _ palette: [Character: UInt32]) -> CGImage? {
+        let w = rows.map { $0.count }.max() ?? 0
+        let h = rows.count
+        guard w > 0 else { return nil }
+        var px = [UInt32](repeating: 0, count: w * h)
+        for (y, row) in rows.enumerated() {
+            for (x, ch) in row.enumerated() {
+                if let c = palette[ch] { px[y * w + x] = c }
+            }
+        }
+        return makeImage(px, width: w, height: h)
     }
 }

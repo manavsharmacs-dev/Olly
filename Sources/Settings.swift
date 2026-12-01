@@ -39,6 +39,11 @@ final class Settings {
         get { bool("alwaysOnTop", true) }
         set { d.set(newValue, forKey: "alwaysOnTop"); onChange?() }
     }
+    /// 0 = never, 1 = rarely, 2 = sometimes, 3 = often
+    var poopFrequency: Int {
+        get { d.object(forKey: "poopFrequency") as? Int ?? 2 }
+        set { d.set(newValue, forKey: "poopFrequency"); onChange?() }
+    }
     /// While carried, grab things his hands/feet touch.
     var autoGrab: Bool {
         get { bool("autoGrab", true) }
@@ -99,7 +104,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     private func build() {
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 520),
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 560),
                          styleMask: [.titled, .closable], backing: .buffered, defer: false)
         w.title = "Olly Settings 🦧"
         w.isReleasedWhenClosed = false
@@ -122,6 +127,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         chat.target = self
         chat.action = #selector(chattinessChanged(_:))
         stack.addArrangedSubview(row("Talks to himself", chat))
+
+        let poop = NSPopUpButton(frame: .zero, pullsDown: false)
+        poop.addItems(withTitles: ["Never", "Rarely", "Sometimes", "Often"])
+        poop.selectItem(at: s.poopFrequency)
+        poop.target = self
+        poop.action = #selector(poopChanged(_:))
+        stack.addArrangedSubview(row("Throws poop 💩", poop))
 
         layerPopup = NSPopUpButton(frame: .zero, pullsDown: false)
         layerPopup.addItems(withTitles: ["Above all windows", "Behind windows (on the desktop)"])
@@ -208,6 +220,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     @objc private func swingChanged(_ sender: NSSlider) { s.swing = sender.doubleValue }
     @objc private func activityChanged(_ sender: NSSlider) { s.activity = sender.doubleValue }
     @objc private func chattinessChanged(_ sender: NSPopUpButton) { s.chattiness = sender.indexOfSelectedItem }
+    @objc private func poopChanged(_ sender: NSPopUpButton) { s.poopFrequency = sender.indexOfSelectedItem }
     @objc private func layerChanged(_ sender: NSPopUpButton) { s.alwaysOnTop = sender.indexOfSelectedItem == 0 }
     @objc private func autoGrabChanged(_ sender: NSButton) { s.autoGrab = sender.state == .on }
     @objc private func clickDropChanged(_ sender: NSButton) { s.clickToDrop = sender.state == .on }

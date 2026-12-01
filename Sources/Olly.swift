@@ -100,6 +100,19 @@ final class Olly {
     /// Called when Olly wants to say something (speech bubble).
     var onSay: ((String) -> Void)?
 
+    /// Called at the moment he lets go of a throw: (hand position, aim point).
+    var onThrow: ((CGPoint, CGPoint) -> Void)?
+
+    // Poop throwing
+    private var throwTimer: CGFloat = 20
+    private var throwHand: Limb?
+    private var throwT: CGFloat = 0
+    private var throwDir: CGFloat = 1
+    private var throwReleased = false
+    private var forceThrow = false
+    private static let windup: CGFloat = 0.38
+    private static let followThrough: CGFloat = 0.25
+
     init() {
         tipOffsets = Limb.allCases.map { ($0.jointPx + CGPoint(x: 0, y: -10)) * Olly.S }
     }
@@ -336,7 +349,8 @@ final class Olly {
             }
         }
 
-        // 7. Idle behaviour
+        // 7. Idle behaviour (and the occasional poop)
+        updateThrow(dt: dt, cursor: cursor, now: now)
         idle(dt: dt, world: world, now: now)
 
         // 8. Face
@@ -351,6 +365,7 @@ final class Olly {
 
     private func grabCursor(_ cursor: CGPoint, now: TimeInterval) {
         let hand: Limb = cursor.x < pos.x ? .leftHand : .rightHand
+        throwHand = nil
         pickupLimbs = limbs                              // remember where he was, for double-click
         pickupMode = mode
         limbs = Array(repeating: .free, count: 4)        // let go of everything else
@@ -465,10 +480,87 @@ final class Olly {
         mode = .falling
     }
 
+    // MARK: Poop throwing 💩
+
+    /// Throw one right now (menu item), if he's in a position to.
+    func throwNow() { forceThrow = true }
+
+    /// Reaction after a poop lands.
+    func reactToPoop(hit: Bool) {
+        if hit {
+            quip(["Bullseye! 💩", "Got you! Hehehe", "Ook ook! Direct hit!", "Splat! 😆"])
+        } else if Double.random(in: 0..<1) < 0.4 {
+            quip(["Missed! 😤", "You're quick!", "Next time…"], idle: true)
+        }
+    }
+
+    private func resetThrowTimer() {
+        // Average gap between throws for Rarely / Sometimes / Often
+        let means: [CGFloat] = [0, 120, 45, 15]
+        let m = means[min(max(settings.poopFrequency, 0), 3)]
+        throwTimer = m * CGFloat.random(in: 0.5...1.5)
+    }
+
+    private func updateThrow(dt: CGFloat, cursor: CGPoint, now: TimeInterval) {
+        let S = Olly.S
+        guard let hand = throwHand else {
+            // Waiting for the next throw
+            if !forceThrow {
+                guard settings.poopFrequency > 0 else { return }
+                throwTimer -= dt
+                guard throwTimer <= 0 else { return }
+            }
+            resetThrowTimer()
+            forceThrow = false
+
+            // Only when settled (hanging or standing), not mid-climb, and the cursor is in range.
+            guard mode == .hanging || mode == .grounded, climbSteps == 0 else { return }
+            let d = cursor - pos
+            guard d.length > 30 * S, d.length < 1400 else { return }
+
+            // Pick a hand on the target's side, without letting go of his last grip.
+            throwDir = d.x >= 0 ? 1 : -1
+            var h: Limb = throwDir > 0 ? .rightHand : .leftHand
+            let other: Limb = h == .rightHand ? .leftHand : .rightHand
+            if mode == .hanging && isSolidAnchored(limbs[h.rawValue]) && solidAnchorCount <= 1 {
+                guard isFree(other) else { return }
+                h = other
+            }
+            limbs[h.rawValue] = .free
+            limbBlockedUntil[h.rawValue] = now + 1.6
+            throwHand = h
+            throwT = 0
+            throwReleased = false
+            quip(["Incoming! 💩", "Heads up!", "Hehehe…", "Catch!"], idle: true)
+            return
+        }
+
+        throwT += dt
+        if !throwReleased && throwT >= Olly.windup {
+            throwReleased = true
+            // Lead the target a little if the cursor is moving.
+            let lead = cursorVel * 0.25
+            let target = cursor + CGPoint(x: min(max(lead.x, -200), 200), y: min(max(lead.y, -200), 200))
+            onThrow?(pos + tipOffsets[hand.rawValue], target)
+            prev.x -= throwDir * 3 * swing          // recoil
+        }
+        if throwT >= Olly.windup + Olly.followThrough || isHeld {
+            throwHand = nil
+        }
+    }
+
     // MARK: Poses
 
     /// Where a free limb's tip rests, relative to its joint, in sprite pixels.
     private func restOffsetPx(_ l: Limb) -> CGPoint {
+        // Throwing arm: wind back over the shoulder, then fling toward the target.
+        if let h = throwHand, h == l {
+            if throwT < Olly.windup {
+                let k = smoothstep(throwT / Olly.windup)
+                return lerp(CGPoint(x: l.side * 2, y: -12), CGPoint(x: -throwDir * 9, y: 16), k)
+            }
+            return CGPoint(x: throwDir * 17, y: 5)
+        }
         let s = l.side
         let sway = sin(swayPhase + (l.isHand ? 0 : 1.3) + (s > 0 ? 0.7 : 0))
         switch mode {
@@ -621,7 +713,9 @@ final class Olly {
         var face = SpriteFace()
         face.lookDX = lookDX
         face.blink = blinkLeft > 0
-        if talkLeft > 0 {
+        if throwHand != nil {
+            face.mouth = .smile
+        } else if talkLeft > 0 {
             face.mouth = Int(time * 9) % 2 == 0 ? .oh : .smile
         } else {
             switch mode {

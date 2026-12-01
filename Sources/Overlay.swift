@@ -35,6 +35,8 @@ final class OverlayView: NSView {
     private let dimLayer = CALayer()
     private let hintLayer = CATextLayer()
 
+    private var poopLayers: [CALayer] = []
+    private var splatLayers: [CALayer] = []
     private var dragStart: CGPoint?
     private var bubbleHideAt: CFTimeInterval = 0
     private let bubbleFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
@@ -203,6 +205,45 @@ final class OverlayView: NSView {
                 } else {
                     positionBubble(near: v)
                 }
+            }
+        }
+    }
+
+    // MARK: Poop
+
+    private func pixelLayer(_ image: CGImage?) -> CALayer {
+        let l = CALayer()
+        l.contents = image
+        l.magnificationFilter = .nearest
+        l.minificationFilter = .nearest
+        layer?.insertSublayer(l, below: bubbleLayer)
+        return l
+    }
+
+    func updatePoop(balls: [PoopBall], splats: [Splat]) {
+        let S = Olly.S
+        noAnimation {
+            while poopLayers.count < balls.count { poopLayers.append(pixelLayer(PoopSprite.ball)) }
+            while splatLayers.count < splats.count { splatLayers.append(pixelLayer(PoopSprite.splat)) }
+
+            for (i, l) in poopLayers.enumerated() {
+                guard i < balls.count else { l.isHidden = true; continue }
+                let b = balls[i]
+                l.isHidden = false
+                l.bounds = CGRect(x: 0, y: 0, width: 10 * S, height: 10 * S)
+                l.position = toView(b.pos)
+                l.transform = CATransform3DMakeRotation(b.angle, 0, 0, 1)
+            }
+            for (i, l) in splatLayers.enumerated() {
+                guard i < splats.count else { l.isHidden = true; continue }
+                let sp = splats[i]
+                l.isHidden = false
+                l.bounds = CGRect(x: 0, y: 0, width: 13 * S, height: 7 * S)
+                l.position = toView(sp.pos)
+                l.transform = CATransform3DMakeRotation(sp.angle, 0, 0, 1)
+                // Fade out over the last 40% of its life
+                let fade = (sp.life - sp.age) / (sp.life * 0.4)
+                l.opacity = Float(min(1, max(0, fade)))
             }
         }
     }

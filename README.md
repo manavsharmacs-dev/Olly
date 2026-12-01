@@ -23,6 +23,7 @@ Requires macOS 13+ and Xcode or the Command Line Tools (`xcode-select --install`
 - **Double-click Olly** to chat. If you're carrying him, he hops back to where you picked him up and the chat box opens next to him.
 - **Hang spots:** 🦧 → Add Hang Spots… Click anywhere to add a peg, drag to add a branch, click a spot again to remove it, and press Return when done. Spots are saved.
 - **Above or behind windows:** 🦧 → Keep Olly on Top of Windows (also in Settings). In "behind" mode he lives on the desktop under your apps and won't grab your cursor through a window.
+- **Poop throwing 💩:** every so often he winds up and throws one at your cursor. It flies in a real arc under gravity and spins, then splats on your cursor or bounces once on the floor and splats there. You can dodge it! Set how often in Settings, or use 🦧 → Throw Poop! to see it right away.
 - **Fling him:** whip the cursor fast and he lets go and flies off. He'll grab anything he passes, or land on the Dock.
 - Clicks always pass through him, so he never gets in the way.
 
@@ -80,7 +81,6 @@ Any OpenAI-compatible endpoint works, for example OpenRouter or a local Ollama a
 
 ## Roadmap
 
-- [ ] Poop throwing toward the cursor 💩
 - [ ] Grab window title bars
 - [ ] Multi-monitor
 - [ ] Launch at login
