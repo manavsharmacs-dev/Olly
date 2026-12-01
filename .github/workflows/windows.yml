@@ -1,0 +1,58 @@
+# Builds and tests Olly for Windows on a real Windows machine (free on GitHub).
+# Every push that touches windows/ produces Olly.exe as a downloadable artifact.
+# Push a tag like win-v1.0.0 to also publish it as a GitHub Release.
+name: Windows build
+
+on:
+  push:
+    paths: [ 'windows/**', '.github/workflows/windows.yml' ]
+    tags: [ 'win-v*' ]
+  pull_request:
+    paths: [ 'windows/**' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Unit tests (physics, poop, tools, chat)
+        run: dotnet run --project windows/tests/Olly.Tests.csproj -c Release
+
+      - name: Build Olly.exe (.NET Framework 4.8)
+        run: dotnet build windows/src/Windows/Olly.Windows.csproj -c Release -o windows/out
+
+      - name: Smoke test (launch with a rope, run, check the log)
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:APPDATA 'Olly'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          '{"rope":[300,800,1100,800],"spots":[[500,450,500,450]],"welcomed":true,"poopFrequency":3,"showGrabSpots":true}' |
+            Set-Content -Path (Join-Path $dir 'settings.json') -Encoding UTF8
+          $p = Start-Process -FilePath 'windows/out/Olly.exe' -PassThru
+          Start-Sleep -Seconds 15
+          $log = Get-Content (Join-Path $dir 'olly.log') -Raw -ErrorAction SilentlyContinue
+          Write-Host "---- olly.log ----"; Write-Host $log
+          if ($p.HasExited) { throw "Olly exited early (code $($p.ExitCode))" }
+          Stop-Process -Id $p.Id -Force
+          if ($log -match 'Frame error|UI error|Fatal error|Bubble error|Scene error') { throw "Olly logged an error" }
+          Write-Host "Olly ran for 15 seconds without errors."
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Olly-Windows
+          path: windows/out/Olly.exe
+
+      - name: Publish release (tags only)
+        if: startsWith(github.ref, 'refs/tags/win-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: windows/out/Olly.exe

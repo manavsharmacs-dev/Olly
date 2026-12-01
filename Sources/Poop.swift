@@ -35,9 +35,13 @@ final class PoopManager {
     /// that lands there under gravity. Olly's aim is good but not perfect.
     func launch(from start: CGPoint, to target: CGPoint) {
         let g = PoopManager.gravity
+        let k = PoopManager.drag
         let d = target - start
         let t = min(max(d.length / 750, 0.35), 1.0)               // seconds in the air
-        var v = CGPoint(x: d.x / t, y: d.y / t + 0.5 * g * t)     // p = p0 + v·t − ½g·t²
+        // Exact solution with gravity g and linear drag k:
+        //   x(t) = vx·(1−e^(−kt))/k,  y(t) = (vy + g/k)·(1−e^(−kt))/k − g·t/k
+        let f = (1 - exp(-k * t)) / k
+        var v = CGPoint(x: d.x / f, y: (d.y + g * t / k) / f - g / k)
         v = v * CGFloat.random(in: 0.93...1.07)
         v.x += CGFloat.random(in: -35...35)
         balls.append(PoopBall(pos: start, vel: v, spin: CGFloat.random(in: -12...12)))
@@ -51,13 +55,17 @@ final class PoopManager {
 
         for i in balls.indices.reversed() {
             var b = balls[i]
-            b.vel.y -= PoopManager.gravity * dt
-            b.vel = b.vel * (1 - PoopManager.drag * dt)
-            b.pos = b.pos + b.vel * dt
+            let oldPos = b.pos
+            // Exact per-step integration of gravity + linear drag (matches the aim maths).
+            let g = PoopManager.gravity, k = PoopManager.drag
+            let decay = exp(-k * dt)
+            let fk = (1 - decay) / k
+            b.pos = b.pos + CGPoint(x: b.vel.x * fk, y: (b.vel.y + g / k) * fk - g * dt / k)
+            b.vel = CGPoint(x: b.vel.x * decay, y: (b.vel.y + g / k) * decay - g / k)
             b.angle += b.spin * dt
 
-            // Direct hit on the cursor
-            if b.pos.distance(to: cursor) < 6 * S {
+            // Direct hit on the cursor (swept along this frame's path so fast poop can't skip past it)
+            if nearestPointOnSegment(cursor, oldPos, b.pos).distance(to: cursor) < 6 * S {
                 addSplat(at: cursor, life: 1.6)
                 balls.remove(at: i)
                 onLand?(true)

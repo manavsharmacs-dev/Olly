@@ -4,6 +4,8 @@ A tiny pixel-art orangutan who lives at the top of your Mac screen, hanging from
 
 ![Olly](docs/olly-poses.png)
 
+> **Windows version:** see [windows/README.md](windows/README.md). GitHub builds `Olly.exe` automatically.
+
 ## Build & run
 
 ```bash
@@ -84,4 +86,3 @@ Any OpenAI-compatible endpoint works, for example OpenRouter or a local Ollama a
 - [ ] Grab window title bars
 - [ ] Multi-monitor
 - [ ] Launch at login
-- [ ] Windows version

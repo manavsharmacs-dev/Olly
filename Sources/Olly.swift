@@ -254,7 +254,8 @@ final class Olly {
         }
 
         // 3. Fling the cursor hard and he lets go.
-        if isHeld && cursorVel.length > Olly.flickSpeed {
+        // (Only once he's been holding on a moment, so a cursor arriving fast isn't a "fling".)
+        if isHeld && now - pickupTime > 0.15 && cursorVel.length > Olly.flickSpeed {
             releaseCursor(now: now, thrown: true)
         }
 
@@ -327,6 +328,10 @@ final class Olly {
                 tipOffsets[i] = lerp(tipOffsets[i], restTip - pos, min(1, dt * 14))
                 guard canGrab, mode != .grounded, now > limbBlockedUntil[i],
                       mode != .carried || settings.autoGrab else { break }
+                // Feet only latch on while carried. Falling onto the rope he catches it with his
+                // hands and hangs (feet grabbing too would leave him perched on the rope, which
+                // breaks hand-over-hand climbing).
+                guard l.isHand || mode == .carried else { break }
                 let r = l.reachPx * S
                 if let hit = world.nearestGrab(to: restTip, within: r * 0.85),
                    hit.point.distance(to: joint) <= r * 1.1 {
@@ -626,6 +631,11 @@ final class Olly {
                 let bothOnRope = isAnchored(.leftHand, onSolid: "rope") && isAnchored(.rightHand, onSolid: "rope")
                 let roll = Double.random(in: 0...1)
                 if bothOnRope && roll < 0.45 {
+                    // Feet let go so he can swing along hand over hand.
+                    for foot in [Limb.leftFoot, .rightFoot] where !isFree(foot) {
+                        limbs[foot.rawValue] = .free
+                        limbBlockedUntil[foot.rawValue] = now + 3
+                    }
                     climbSteps = Int.random(in: 2...5) * 2
                     climbLeadNext = true
                     if let a = world.ropeA, let b = world.ropeB {
