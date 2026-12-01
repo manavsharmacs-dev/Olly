@@ -4,7 +4,7 @@ import AppKit
 // coordinates (origin bottom-left of the main display, y up), the same space
 // NSEvent.mouseLocation uses.
 
-enum SolidKind { case rope, icon }
+enum SolidKind { case rope, icon, spot }
 
 struct Solid {
     let id: String
@@ -41,12 +41,15 @@ final class World {
     private(set) var ropeB: CGPoint?
     private(set) var ropePoints: [CGPoint] = []
     private(set) var solids: [String: Solid] = [:]
+    /// Custom hang spots: a peg when a == b, otherwise a branch from a to b.
+    private(set) var spots: [(CGPoint, CGPoint)] = []
 
     var hasRope: Bool { ropeA != nil && ropeB != nil }
 
     init() {
         updateScreen()
         loadRope()
+        loadSpots()
     }
 
     func updateScreen() {
@@ -114,6 +117,62 @@ final class World {
             }
         }
         return (last, true)
+    }
+
+    // MARK: Hang spots
+
+    private func loadSpots() {
+        let raw = UserDefaults.standard.array(forKey: "hangSpots") as? [[Double]] ?? []
+        spots = raw.compactMap { v in
+            v.count == 4 ? (CGPoint(x: v[0], y: v[1]), CGPoint(x: v[2], y: v[3])) : nil
+        }
+        rebuildSpotSolids()
+    }
+
+    private func saveSpots() {
+        let raw: [[Double]] = spots.map { [Double($0.0.x), Double($0.0.y), Double($0.1.x), Double($0.1.y)] }
+        UserDefaults.standard.set(raw, forKey: "hangSpots")
+        rebuildSpotSolids()
+    }
+
+    private static func spotID(_ a: CGPoint, _ b: CGPoint) -> String {
+        "spot:\(Int(a.x)),\(Int(a.y)),\(Int(b.x)),\(Int(b.y))"
+    }
+
+    private func rebuildSpotSolids() {
+        for key in solids.keys where key.hasPrefix("spot:") { solids[key] = nil }
+        for (a, b) in spots {
+            let id = World.spotID(a, b)
+            let seg: (CGPoint, CGPoint) = a.distance(to: b) < 1
+                ? (CGPoint(x: a.x - 10, y: a.y), CGPoint(x: a.x + 10, y: a.y))   // peg: short bar
+                : (a, b)                                                        // branch
+            solids[id] = Solid(id: id, kind: .spot, origin: .zero, segments: [seg])
+        }
+    }
+
+    func addSpot(_ a: CGPoint, _ b: CGPoint) {
+        spots.append((a, b))
+        saveSpots()
+    }
+
+    /// Removes the spot closest to `p` if one is within `radius`. Returns true if removed.
+    @discardableResult
+    func removeSpot(near p: CGPoint, within radius: CGFloat = 18) -> Bool {
+        var bestIndex: Int?
+        var bestD = radius
+        for (i, (a, b)) in spots.enumerated() {
+            let d = nearestPointOnSegment(p, a, b).distance(to: p)
+            if d < bestD { bestD = d; bestIndex = i }
+        }
+        guard let i = bestIndex else { return false }
+        spots.remove(at: i)
+        saveSpots()
+        return true
+    }
+
+    func clearSpots() {
+        spots = []
+        saveSpots()
     }
 
     // MARK: Desktop icons
@@ -210,5 +269,27 @@ enum DesktopIcons {
             icons.append(DesktopIcon(name: name, center: CGPoint(x: x, y: mainScreenHeight - y)))
         }
         return icons
+    }
+}
+
+// MARK: - Is a window covering this point?
+
+enum WindowCover {
+    /// True if a normal app window (not Olly's own) covers the screen point `p`
+    /// (Cocoa coords). Reading window bounds needs no special permission.
+    static func isCovered(_ p: CGPoint, mainScreenHeight: CGFloat) -> Bool {
+        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                    kCGNullWindowID) as? [[String: Any]] else { return false }
+        let q = CGPoint(x: p.x, y: mainScreenHeight - p.y)      // window list uses top-left origin
+        let me = ProcessInfo.processInfo.processIdentifier
+        for w in info {
+            guard let layer = w[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
+            if let pid = w[kCGWindowOwnerPID as String] as? Int32, pid == me { continue }
+            if let alpha = w[kCGWindowAlpha as String] as? Double, alpha < 0.05 { continue }
+            guard let bounds = w[kCGWindowBounds as String] as? [String: Any],
+                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { continue }
+            if rect.contains(q) { return true }
+        }
+        return false
     }
 }

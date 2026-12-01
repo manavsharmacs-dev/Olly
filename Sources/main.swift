@@ -6,6 +6,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let world: World
     private let olly: Olly
     private let chat: ChatController
+    private let settingsWindow: SettingsWindowController
+    private var clickMonitor: Any?
+    private var hideItem: NSMenuItem!
+    private var hidden = false
     private var window: OverlayWindow!
     private var view: OverlayView!
     private var statusItem: NSStatusItem!
@@ -16,11 +20,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var tickRemainder: Double = 0
     private var iconWarningShown = false
     private var iconFetchInFlight = false
+    private var pendingClick: (point: CGPoint, time: CFTimeInterval)?
+    private var spotsItem: NSMenuItem!
+    private var onTopItem: NSMenuItem!
 
     override init() {
         world = World()
         olly = Olly()
         chat = ChatController()
+        settingsWindow = SettingsWindowController()
         super.init()
     }
 
@@ -32,7 +40,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = false
-        window.level = .statusBar                  // above normal windows and the Dock
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         window.ignoresMouseEvents = true
         window.isReleasedWhenClosed = false
@@ -41,11 +48,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view = OverlayView(frame: NSRect(origin: .zero, size: frame.size))
         view.screenOrigin = frame.origin
         window.contentView = view
+        applyWindowLevel()
         window.orderFrontRegardless()
 
         view.onRopeDrawn = { [weak self] a, b in self?.finishSetup(a, b) }
         olly.onSay = { [weak self] text in self?.showBubble(text) }
         chat.onReply = { [weak self] text in self?.olly.speak(text) }
+        view.onSpotEdit = { [weak self] a, b in self?.editSpot(a, b) }
+        view.onEditDone = { [weak self] in self?.endSpotEditing() }
+        Settings.shared.onChange = { [weak self] in self?.settingsChanged() }
+        view.drawSpots(world.spots)
 
         setupMenu()
 
@@ -65,6 +77,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         iconTimer = it
         refreshIcons()
 
+        // Clicks anywhere (Olly's window ignores the mouse, so watch them globally).
+        // Mouse monitoring doesn't need any extra permission.
+        clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            let count = event.clickCount
+            let point = NSEvent.mouseLocation
+            DispatchQueue.main.async { self?.mouseDown(at: point, clickCount: count) }
+        }
+
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
     }
@@ -75,20 +95,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let now = CACurrentMediaTime()
         let elapsed = now - lastTick
         lastTick = now
-        guard !view.setupMode, olly.spawned else { return }
+        guard !view.setupMode, !hidden, olly.spawned else { return }
 
         // Fixed 60 Hz physics steps for stable swinging.
         tickRemainder = min(tickRemainder + elapsed, 3.0 / 60.0)
         let cursor = NSEvent.mouseLocation
+
+        // A single click waits one double-click interval, in case it's a double-click.
+        if let pc = pendingClick, now - pc.time > NSEvent.doubleClickInterval {
+            pendingClick = nil
+            olly.handleClick(at: pc.point, world: world, now: now)
+        }
+
+        // Don't grab the cursor while it's over the chat box, or through a window that covers him.
+        var allowGrab = true
+        if let f = chat.visibleFrame, f.insetBy(dx: -30, dy: -30).contains(cursor) { allowGrab = false }
+        if allowGrab && !Settings.shared.alwaysOnTop && !olly.isHeld && olly.isNear(cursor) && isCovered(cursor) {
+            allowGrab = false
+        }
+
         var steps = 0
         while tickRemainder >= 1.0 / 60.0 - 0.002 && steps < 3 {
-            olly.step(dt: 1.0 / 60.0, cursor: cursor, world: world, now: now)
+            olly.step(dt: 1.0 / 60.0, cursor: cursor, world: world, now: now, allowCursorGrab: allowGrab)
             tickRemainder -= 1.0 / 60.0
             steps += 1
         }
         if steps > 0 {
             view.updateOlly(image: olly.spriteImage(), pos: olly.pos, now: now)
         }
+    }
+
+    private func mouseDown(at p: CGPoint, clickCount: Int) {
+        guard !view.setupMode, !hidden, olly.spawned else { return }
+        let now = CACurrentMediaTime()
+
+        if clickCount >= 2 {
+            pendingClick = nil
+            let onOlly = olly.isHeld
+                || (olly.contains(p) && (Settings.shared.alwaysOnTop || !isCovered(p)))
+            if onOlly { openChatWithOlly(now: now) }
+            return
+        }
+        // Single click only matters while he's carried (drop-off). Wait to see if a second click follows.
+        if olly.isHeld { pendingClick = (p, now) }
+    }
+
+    private func openChatWithOlly(now: CFTimeInterval) {
+        olly.settleForChat(world: world, now: now)
+        chat.show(near: olly.pos)
+    }
+
+    private func isCovered(_ p: CGPoint) -> Bool {
+        WindowCover.isCovered(p, mainScreenHeight: NSScreen.screens.first?.frame.height ?? 0)
+    }
+
+    // MARK: Above / behind windows
+
+    private func applyWindowLevel() {
+        guard !view.setupMode else { return }          // editing always happens on top
+        window.level = Settings.shared.alwaysOnTop
+            ? .statusBar                                                        // above apps and the Dock
+            : NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)   // just above desktop icons
+        if !hidden { window.orderFrontRegardless() }
+        onTopItem?.state = Settings.shared.alwaysOnTop ? .on : .off
+    }
+
+    private func settingsChanged() {
+        applyWindowLevel()
     }
 
     private func showBubble(_ text: String) {
@@ -99,6 +172,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Rope setup
 
     private func beginSetup() {
+        if view.editMode == .spots { endSpotEditing() }
+        if hidden { toggleHidden() }
+        window.level = .statusBar
         view.setSetupMode(true, hint: "Drag a line across the top of your screen to hang Olly's rope 🦧")
         window.ignoresMouseEvents = false
         NSApp.activate(ignoringOtherApps: true)
@@ -109,9 +185,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         world.setRope(a, b)
         view.setSetupMode(false)
         window.ignoresMouseEvents = true
+        applyWindowLevel()
         view.drawRope(world.ropePoints)
         view.updateDebug(world.debugPath())
         olly.spawn(world: world, now: CACurrentMediaTime())
+    }
+
+    // MARK: Hang spots
+
+    @objc private func toggleSpotEditing() {
+        if view.editMode == .spots { endSpotEditing() } else { beginSpotEditing() }
+    }
+
+    private func beginSpotEditing() {
+        guard view.editMode == .off else { return }
+        if hidden { toggleHidden() }
+        window.level = .statusBar
+        view.setEditMode(.spots, hint: "Click to add a hang spot  •  Drag to add a branch  •  Click a spot to remove it  •  Press Return when done")
+        window.ignoresMouseEvents = false
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(view)
+        spotsItem.title = "Done Adding Hang Spots"
+    }
+
+    private func endSpotEditing() {
+        guard view.editMode == .spots else { return }
+        view.setEditMode(.off)
+        window.ignoresMouseEvents = true
+        applyWindowLevel()
+        spotsItem.title = "Add Hang Spots…"
+        view.updateDebug(world.debugPath())
+    }
+
+    private func editSpot(_ a: CGPoint, _ b: CGPoint) {
+        if a.distance(to: b) < 1 {
+            if !world.removeSpot(near: a) { world.addSpot(a, a) }    // click: toggle a peg
+        } else {
+            world.addSpot(a, b)                                      // drag: branch
+        }
+        view.drawSpots(world.spots)
+        view.updateDebug(world.debugPath())
+    }
+
+    @objc private func clearSpots() {
+        world.clearSpots()
+        view.drawSpots(world.spots)
+        view.updateDebug(world.debugPath())
+        olly.speak("All my hang spots are gone! 🙈")
+    }
+
+    @objc private func toggleOnTop() {
+        Settings.shared.alwaysOnTop.toggle()
     }
 
     // MARK: Desktop icons
@@ -146,6 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.frame = NSRect(origin: .zero, size: frame.size)
         view.screenOrigin = frame.origin
         view.drawRope(world.ropePoints)
+        view.drawSpots(world.spots)
         view.updateDebug(world.debugPath())
     }
 
@@ -157,9 +283,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let menu = NSMenu()
         menu.addItem(item("Talk to Olly…", #selector(talk), "t"))
+        menu.addItem(item("Settings…", #selector(openSettings), ","))
+        hideItem = item("Hide Olly", #selector(toggleHidden), "h")
+        menu.addItem(hideItem)
         menu.addItem(.separator())
         menu.addItem(item("Back to Rope", #selector(backToRope), "b"))
         menu.addItem(item("Re-hang Rope…", #selector(rehang), ""))
+        spotsItem = item("Add Hang Spots…", #selector(toggleSpotEditing), "")
+        menu.addItem(spotsItem)
+        menu.addItem(item("Clear Hang Spots", #selector(clearSpots), ""))
+        menu.addItem(.separator())
+        onTopItem = item("Keep Olly on Top of Windows", #selector(toggleOnTop), "")
+        onTopItem.state = Settings.shared.alwaysOnTop ? .on : .off
+        menu.addItem(onTopItem)
         debugItem = item("Show Grab Spots", #selector(toggleDebug), "")
         menu.addItem(debugItem)
         menu.addItem(.separator())
@@ -175,7 +311,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return i
     }
 
-    @objc private func talk() { chat.show() }
+    @objc private func talk() { chat.show(near: olly.spawned ? olly.pos : nil) }
+
+    @objc private func openSettings() { settingsWindow.show() }
+
+    @objc private func toggleHidden() {
+        hidden.toggle()
+        hideItem.title = hidden ? "Show Olly" : "Hide Olly"
+        if hidden { window.orderOut(nil) } else { window.orderFrontRegardless() }
+    }
 
     @objc private func backToRope() {
         guard world.hasRope else { beginSetup(); return }
@@ -195,6 +339,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func quit() { NSApp.terminate(nil) }
 }
 
+// Top-level code isn't treated as main-actor code in Swift 5 mode, so say so explicitly.
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     let delegate = AppDelegate()

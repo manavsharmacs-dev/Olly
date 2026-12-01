@@ -48,10 +48,16 @@ enum PoseMode { case carried, hanging, grounded, falling }
 
 @MainActor
 final class Olly {
-    static let S: CGFloat = 3                      // screen points per sprite pixel
+    /// Screen points per sprite pixel — the Size setting.
+    static var S: CGFloat { CGFloat(Settings.shared.size) }
     static let gravity: CGFloat = 2200             // pt/s²
-    static let standHeight: CGFloat = 17 * S       // torso center above the floor when standing
+    static var standHeight: CGFloat { 17 * S }     // torso center above the floor when standing
     static let flickSpeed: CGFloat = 3500          // fling the cursor this fast and he lets go
+
+    private var settings: Settings { Settings.shared }
+    /// 0 = calm, 1 = wild (Swinginess setting)
+    private var swing: CGFloat { CGFloat(settings.swing) }
+    private var lastNoGrabQuip: TimeInterval = 0
 
     private(set) var spawned = false
     private(set) var pos = CGPoint.zero            // torso center, Cocoa screen coords
@@ -66,6 +72,8 @@ final class Olly {
     private var cursorBlockedUntil: TimeInterval = 0
     private var pickupTime: TimeInterval = 0
     private var pickupPos = CGPoint.zero
+    private var pickupLimbs: [LimbState] = Array(repeating: .free, count: 4)
+    private var pickupMode: PoseMode = .falling
     private var solidGrabBlockedUntil: TimeInterval = 0
     private var cursorVel = CGPoint.zero
     private var lastCursor: CGPoint?
@@ -158,7 +166,18 @@ final class Olly {
         onSay?(text)
     }
 
-    func speak(_ text: String) { say(text) }   // for chat replies
+    func speak(_ text: String) { say(text) }   // chat replies & warnings: always shown
+
+    /// Little remarks, filtered by the "Talks to himself" setting.
+    private func quip(_ options: [String], idle: Bool = false) {
+        let chance: Double
+        switch settings.chattiness {
+        case 0: chance = 0
+        case 1: chance = idle ? 0.35 : 0.5
+        default: chance = 1
+        }
+        if Double.random(in: 0..<1) < chance, let t = options.randomElement() { say(t) }
+    }
 
     // MARK: Spawning
 
@@ -182,7 +201,21 @@ final class Olly {
 
     // MARK: Simulation step
 
-    func step(dt: CGFloat, cursor: CGPoint, world: World, now: TimeInterval) {
+    /// Is the screen point `p` on Olly's body?
+    func contains(_ p: CGPoint) -> Bool {
+        guard spawned else { return false }
+        let S = Olly.S
+        let d = p - (pos + CGPoint(x: 0, y: 3 * S))
+        let rx = 17 * S, ry = 22 * S
+        return (d.x / rx) * (d.x / rx) + (d.y / ry) * (d.y / ry) < 1
+    }
+
+    /// Cursor is close enough that a grab might happen soon.
+    func isNear(_ p: CGPoint) -> Bool { spawned && p.distance(to: pos) < 35 * Olly.S }
+
+    /// `allowCursorGrab` is false when the cursor is over the chat window, or
+    /// when Olly is behind a window that covers him.
+    func step(dt: CGFloat, cursor: CGPoint, world: World, now: TimeInterval, allowCursorGrab: Bool = true) {
         guard spawned else { return }
         let S = Olly.S
         time += dt
@@ -200,9 +233,10 @@ final class Olly {
         // 2. Cursor comes close → he grabs it.
         let grabCenter = pos + CGPoint(x: 0, y: 3 * S)
         let dc = cursor - grabCenter
-        if dc.length > 140 { cursorArmed = true }
-        let inRegion = (dc.x / 50) * (dc.x / 50) + (dc.y / 66) * (dc.y / 66) < 1
-        if !isHeld && cursorArmed && inRegion && now > cursorBlockedUntil {
+        if dc.length > 47 * S { cursorArmed = true }
+        let rx = 17 * S, ry = 22 * S
+        let inRegion = (dc.x / rx) * (dc.x / rx) + (dc.y / ry) * (dc.y / ry) < 1
+        if !isHeld && cursorArmed && inRegion && now > cursorBlockedUntil && allowCursorGrab {
             grabCursor(cursor, now: now)
         }
 
@@ -218,7 +252,10 @@ final class Olly {
             groundedUpdate(dt: dt, world: world)
         } else {
             let vel = pos - prev
-            let damp: CGFloat = (anchored > 0 || held) ? 0.988 : 0.998
+            // Swinginess setting: 0 → swings die out almost at once, 1 → long swings.
+            let damp: CGFloat = held ? lerp(0.86, 0.985, swing)
+                              : anchored > 0 ? lerp(0.88, 0.99, swing)
+                              : 0.998
             prev = pos
             pos = pos + vel * damp + CGPoint(x: 0, y: -Olly.gravity * dt * dt)
 
@@ -243,10 +280,13 @@ final class Olly {
                 if held {
                     if canGrabSolids(now) {
                         releaseCursor(now: now, thrown: false)
-                        land(now: now, quip: ["Home sweet Dock!", "Nice and solid.", "Thanks for the ride!"].randomElement()!)
+                        land(now: now)
+                        quip(["Home sweet Dock!", "Nice and solid.", "Thanks for the ride!"])
                     }
                 } else if solidAnchorCount == 0 {
-                    land(now: now, quip: mode == .falling && Double.random(in: 0...1) < 0.5 ? "Oof! 🍌" : nil)
+                    let wasFalling = mode == .falling
+                    land(now: now)
+                    if wasFalling { quip(["Oof! 🍌", "Made it!"]) }
                 }
             }
 
@@ -272,7 +312,8 @@ final class Olly {
                 let joint = jointWorld(l)
                 let restTip = joint + restOffsetPx(l) * S
                 tipOffsets[i] = lerp(tipOffsets[i], restTip - pos, min(1, dt * 14))
-                guard canGrab, mode != .grounded, now > limbBlockedUntil[i] else { break }
+                guard canGrab, mode != .grounded, now > limbBlockedUntil[i],
+                      mode != .carried || settings.autoGrab else { break }
                 let r = l.reachPx * S
                 if let hit = world.nearestGrab(to: restTip, within: r * 0.85),
                    hit.point.distance(to: joint) <= r * 1.1 {
@@ -310,6 +351,8 @@ final class Olly {
 
     private func grabCursor(_ cursor: CGPoint, now: TimeInterval) {
         let hand: Limb = cursor.x < pos.x ? .leftHand : .rightHand
+        pickupLimbs = limbs                              // remember where he was, for double-click
+        pickupMode = mode
         limbs = Array(repeating: .free, count: 4)        // let go of everything else
         reach(hand, to: .cursor, duration: 0.08)
         pickupTime = now
@@ -318,7 +361,7 @@ final class Olly {
         climbSteps = 0
         walkTime = 0
         mode = .carried
-        say(["Ook!", "Wheee!", "Up we go!", "Hehe!", "Where are we going?"].randomElement()!)
+        quip(["Ook!", "Wheee!", "Up we go!", "Hehe!", "Where are we going?"])
     }
 
     private func releaseCursor(now: TimeInterval, thrown: Bool) {
@@ -331,16 +374,15 @@ final class Olly {
         if thrown {
             solidGrabBlockedUntil = now + 0.25
             mode = .falling
-            say(["Whoaaa!", "Aaaah!", "Weeeee!"].randomElement()!)
+            quip(["Whoaaa!", "Aaaah!", "Weeeee!"])
         }
     }
 
-    private func land(now: TimeInterval, quip: String?) {
+    private func land(now: TimeInterval) {
         mode = .grounded
         prev = pos
         for i in 0..<4 { limbs[i] = .free }
-        idleTimer = CGFloat.random(in: 1.5...3)
-        if let q = quip { say(q) }
+        idleTimer = CGFloat.random(in: 1.5...3) / CGFloat(settings.activity)
     }
 
     private func didAnchor(_ l: Limb, _ t: AnchorTarget, now: TimeInterval, world: World) {
@@ -348,10 +390,79 @@ final class Olly {
         if isHeld {
             // Found something solid while being carried → let go of the cursor.
             releaseCursor(now: now, thrown: false)
-            let thing = world.kind(of: id) == .icon ? "this file" : "the rope"
-            say(["Got \(thing) with my \(l.name)!", "Grabbed it! (\(l.name))", "Mine now! 🧡"].randomElement()!)
+            let kind = world.kind(of: id)
+            let thing = kind == .icon ? "this file" : (kind == .spot ? "this spot" : "the rope")
+            quip(["Got \(thing) with my \(l.name)!", "Grabbed it! (\(l.name))", "Mine now! 🧡"])
         }
         idleTimer = max(idleTimer, 1.5)
+    }
+
+    /// While carrying Olly, a click on the rope, a file or the Dock drops him off there.
+    /// The click spot is where his hand is (he's holding the cursor), so this is
+    /// "let go of the cursor and grab what's under it".
+    func handleClick(at p: CGPoint, world: World, now: TimeInterval) {
+        guard isHeld, settings.clickToDrop else { return }
+        guard let hand = Limb.allCases.first(where: { target(of: limbs[$0.rawValue]) == .cursor }) else { return }
+        let S = Olly.S
+
+        if let hit = world.nearestGrab(to: p, within: 16 * S) {
+            reach(hand, to: .solid(id: hit.solidID, offset: hit.offset), duration: 0.08)
+            cursorBlockedUntil = now + 0.8
+            cursorArmed = false
+            solidGrabBlockedUntil = 0
+            idleTimer = max(idleTimer, 2)
+            quip(hit.kind == .icon ? ["I'll hang on this file!", "Comfy spot 🧡"] : ["Back on the rope!", "Thanks!"])
+            return
+        }
+        if p.y < world.floorY + 25 * S {
+            releaseCursor(now: now, thrown: false)
+            mode = .falling
+            quip(["Dropping off!", "Bye bye, cursor!"])
+            return
+        }
+        if now - lastNoGrabQuip > 2 {
+            lastNoGrabQuip = now
+            say("Nothing to hold onto there 🙈")
+        }
+    }
+
+    /// Double-click → chat. If he's being carried, he hops back to where you
+    /// picked him up so he isn't stuck to the cursor while you type.
+    func settleForChat(world: World, now: TimeInterval) {
+        defer {
+            cursorBlockedUntil = now + 1.5
+            cursorArmed = false
+        }
+        guard isHeld else { return }
+
+        if pickupMode == .hanging {
+            var restored: [LimbState] = Array(repeating: .free, count: 4)
+            var any = false
+            for i in 0..<4 {
+                if case .anchored(let t) = pickupLimbs[i], case .solid(let id, let off) = t,
+                   world.resolve(solidID: id, offset: off) != nil {
+                    restored[i] = pickupLimbs[i]
+                    any = true
+                }
+            }
+            if any {
+                limbs = restored
+                pos = pickupPos
+                prev = pos
+                mode = .hanging
+                return
+            }
+        }
+        if pickupMode == .grounded {
+            limbs = Array(repeating: .free, count: 4)
+            pos = CGPoint(x: pickupPos.x, y: world.floorY + Olly.standHeight)
+            prev = pos
+            walkTime = 0
+            mode = .grounded
+            return
+        }
+        releaseCursor(now: now, thrown: false)
+        mode = .falling
     }
 
     // MARK: Poses
@@ -386,7 +497,7 @@ final class Olly {
         pos.y = world.floorY + Olly.standHeight
         if walkTime > 0 {
             walkTime -= dt
-            pos.x += walkDir * 55 * dt
+            pos.x += walkDir * 18 * Olly.S * dt
             walkPhase += dt * 9
             let f = world.screenFrame
             if pos.x < f.minX + 60 { walkDir = 1 }
@@ -419,7 +530,7 @@ final class Olly {
             climbUpdate(dt: dt, world: world)
 
             if idleTimer <= 0 && climbSteps == 0 {
-                idleTimer = CGFloat.random(in: 3...7)
+                idleTimer = CGFloat.random(in: 3...7) / CGFloat(settings.activity)
                 let bothOnRope = isAnchored(.leftHand, onSolid: "rope") && isAnchored(.rightHand, onSolid: "rope")
                 let roll = Double.random(in: 0...1)
                 if bothOnRope && roll < 0.45 {
@@ -437,25 +548,25 @@ final class Olly {
                     if isSolidAnchored(limbs[hand.rawValue]) {
                         limbs[hand.rawValue] = .free
                         limbBlockedUntil[hand.rawValue] = now + 2.5
-                        prev.x -= hand.side * 4
-                        if Bool.random() { say(["One-handed! 💪", "Look at me!", "Wheee~"].randomElement()!) }
+                        prev.x -= hand.side * 4 * swing
+                        quip(["One-handed! 💪", "Look at me!", "Wheee~"], idle: true)
                     }
                 } else if roll < 0.85 {
-                    prev.x += CGFloat.random(in: -6...6)      // a little swing
+                    prev.x += CGFloat.random(in: -6...6) * swing     // a little swing
                 } else {
-                    say(["Ook ook!", "Nice view up here.", "Hang in there! 🧡", "Got any bananas?"].randomElement()!)
+                    quip(["Ook ook!", "Nice view up here.", "Hang in there! 🧡", "Got any bananas?"], idle: true)
                 }
             }
 
         case .grounded:
             if idleTimer <= 0 {
-                idleTimer = CGFloat.random(in: 3...7)
+                idleTimer = CGFloat.random(in: 3...7) / CGFloat(settings.activity)
                 let roll = Double.random(in: 0...1)
                 if roll < 0.6 {
                     walkTime = CGFloat.random(in: 1.5...4)
                     walkDir = Bool.random() ? 1 : -1
                 } else if roll < 0.75 {
-                    say(["*scratches head*", "Ook?", "Take me back up! (menu bar → Back to Rope)", "I miss my rope."].randomElement()!)
+                    quip(["*scratches head*", "Ook?", "Take me back up! (menu bar → Back to Rope)", "I miss my rope."], idle: true)
                 }
             }
 
@@ -492,7 +603,7 @@ final class Olly {
             guard let rp = world.ropePoint(atX: leadPt.x - climbDir * 24) else { climbSteps = 0; return }
             reach(trail, to: .solid(id: "rope", offset: rp.point), duration: 0.22)
         }
-        prev.x -= climbDir * 1.5        // body swings along
+        prev.x -= climbDir * 1.5 * swing   // body swings along
         climbLeadNext.toggle()
         climbSteps -= 1
         climbCooldown = 0.3

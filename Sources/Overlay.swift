@@ -13,11 +13,21 @@ final class OverlayWindow: NSWindow {
 final class OverlayView: NSView {
     /// Called with the two rope end points (screen coords) when the user finishes drawing.
     var onRopeDrawn: ((CGPoint, CGPoint) -> Void)?
-    private(set) var setupMode = false
+    /// Hang-spot editing: a click (a == b) or a dragged branch.
+    var onSpotEdit: ((CGPoint, CGPoint) -> Void)?
+    var onEditDone: (() -> Void)?
+
+    enum EditMode { case off, rope, spots }
+    private(set) var editMode: EditMode = .off
+    var setupMode: Bool { editMode != .off }
 
     private let ropeLayer = CAShapeLayer()
     private let ropeStrands = CAShapeLayer()
     private let pegLayer = CAShapeLayer()
+    private let branchOutline = CAShapeLayer()
+    private let branchFill = CAShapeLayer()
+    private let knobLayer = CAShapeLayer()
+    private let previewLayer = CAShapeLayer()
     private let debugLayer = CAShapeLayer()
     private let ollyLayer = CALayer()
     private let bubbleLayer = CALayer()
@@ -78,6 +88,27 @@ final class OverlayView: NSView {
         pegLayer.strokeColor = NSColor(red: 0.15, green: 0.15, blue: 0.17, alpha: 1).cgColor
         pegLayer.lineWidth = 2
         root.addSublayer(pegLayer)
+
+        // Hang spots: wooden branches and pegs
+        let wood = NSColor(red: 0.55, green: 0.36, blue: 0.18, alpha: 1).cgColor
+        let woodDark = NSColor(red: 0.27, green: 0.15, blue: 0.06, alpha: 1).cgColor
+        branchOutline.fillColor = nil
+        branchOutline.strokeColor = woodDark
+        branchOutline.lineWidth = 10
+        branchOutline.lineCap = .round
+        branchFill.fillColor = nil
+        branchFill.strokeColor = wood
+        branchFill.lineWidth = 6
+        branchFill.lineCap = .round
+        knobLayer.fillColor = wood
+        knobLayer.strokeColor = woodDark
+        knobLayer.lineWidth = 2.5
+        previewLayer.fillColor = nil
+        previewLayer.strokeColor = NSColor.white.withAlphaComponent(0.8).cgColor
+        previewLayer.lineWidth = 6
+        previewLayer.lineCap = .round
+        previewLayer.lineDashPattern = [8, 6]
+        for l in [branchOutline, branchFill, knobLayer, previewLayer] { root.addSublayer(l) }
 
         debugLayer.fillColor = nil
         debugLayer.strokeColor = NSColor.systemGreen.withAlphaComponent(0.85).cgColor
@@ -205,19 +236,60 @@ final class OverlayView: NSView {
         bubbleLayer.position = CGPoint(x: x.rounded(), y: y.rounded())
     }
 
-    // MARK: Rope setup
+    // MARK: Hang spots
 
-    func setSetupMode(_ on: Bool, hint: String = "") {
-        setupMode = on
+    func drawSpots(_ spots: [(CGPoint, CGPoint)]) {
+        let branches = CGMutablePath()
+        let knobs = CGMutablePath()
+        for (a, b) in spots {
+            let va = toView(a), vb = toView(b)
+            if a.distance(to: b) < 1 {
+                knobs.addEllipse(in: CGRect(x: va.x - 7, y: va.y - 7, width: 14, height: 14))
+            } else {
+                branches.move(to: va)
+                branches.addLine(to: vb)
+            }
+        }
+        noAnimation {
+            branchOutline.path = branches
+            branchFill.path = branches
+            knobLayer.path = knobs
+        }
+    }
+
+    // MARK: Editing (rope setup / hang spots)
+
+    func setEditMode(_ mode: EditMode, hint: String = "") {
+        editMode = mode
+        let on = mode != .off
         noAnimation {
             dimLayer.frame = bounds
             hintLayer.frame = CGRect(x: bounds.midX - 350, y: bounds.height * 0.55, width: 700, height: 90)
+            dimLayer.backgroundColor = NSColor.black.withAlphaComponent(mode == .spots ? 0.18 : 0.35).cgColor
             dimLayer.isHidden = !on
             hintLayer.isHidden = !on
             hintLayer.string = hint
-            if on { ollyLayer.isHidden = true; bubbleLayer.isHidden = true }
+            previewLayer.path = nil
+            if mode == .rope { ollyLayer.isHidden = true; bubbleLayer.isHidden = true }
         }
         window?.invalidateCursorRects(for: self)
+        if on { window?.makeFirstResponder(self) }
+    }
+
+    /// Kept for the rope setup calls.
+    func setSetupMode(_ on: Bool, hint: String = "") {
+        setEditMode(on ? .rope : .off, hint: hint)
+    }
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override func keyDown(with event: NSEvent) {
+        // Return or Esc finishes hang-spot editing.
+        if editMode == .spots && (event.keyCode == 36 || event.keyCode == 53 || event.keyCode == 76) {
+            onEditDone?()
+        } else {
+            super.keyDown(with: event)
+        }
     }
 
     override func resetCursorRects() {
@@ -234,13 +306,34 @@ final class OverlayView: NSView {
     override func mouseDragged(with event: NSEvent) {
         guard setupMode, let s = dragStart else { return }
         let p = convert(event.locationInWindow, from: nil)
-        drawRope(World.ropeCurve(toScreen(s), toScreen(p)))
+        switch editMode {
+        case .rope:
+            drawRope(World.ropeCurve(toScreen(s), toScreen(p)))
+        case .spots:
+            let path = CGMutablePath()
+            path.move(to: s)
+            path.addLine(to: p)
+            noAnimation { previewLayer.path = path }
+        case .off:
+            break
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
         guard setupMode, let s = dragStart else { return }
         dragStart = nil
         let p = convert(event.locationInWindow, from: nil)
+
+        if editMode == .spots {
+            noAnimation { previewLayer.path = nil }
+            if s.distance(to: p) < 12 {
+                onSpotEdit?(toScreen(p), toScreen(p))          // click: add or remove a peg
+            } else {
+                onSpotEdit?(toScreen(s), toScreen(p))          // drag: add a branch
+            }
+            return
+        }
+
         let midY = (s.y + p.y) / 2
         if s.distance(to: p) < 150 {
             drawRope([])
