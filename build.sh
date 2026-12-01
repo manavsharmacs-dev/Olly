@@ -9,7 +9,7 @@ cd "$(dirname "$0")"
 APP="build/Olly.app"
 ARCH="$(uname -m)"
 
-echo "🦧 Building Olly for $ARCH…"
+echo "🦧 Building Olly for ${ARCH}…"
 pkill -x Olly 2>/dev/null || true
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
