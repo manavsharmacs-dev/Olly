@@ -5,6 +5,7 @@ name: Windows build
 
 on:
   push:
+    branches: [ '**' ]
     paths: [ 'windows/**', '.github/workflows/windows.yml' ]
     tags: [ 'win-v*' ]
   pull_request:
